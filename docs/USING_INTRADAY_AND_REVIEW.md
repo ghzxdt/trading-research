@@ -10,7 +10,7 @@ Updated November 29, 2026. These changes help identify observations worth invest
 4. Click the ticker in the row to load its chart, candidate plan, news, evidence and data-quality checks. A standout observation is a reason to investigate, not an entry instruction.
 5. Use **Record observation** to preserve the research observation or abstention. This button does not simulate an executed trade. Use the Daily thesis call form for an explicit directional paper decision.
 
-The watchlist refreshes every 60 seconds while the browser tab is visible. **Refresh watchlist** updates it immediately. Refreshing reads stored observations; it does not request new market data. The existing live-minute collector must be running to supply new bars. **Collect free data** remains the manual collection control. Click a row again or refresh the selected ticker's observations to update its detailed chart.
+The watchlist refreshes every 60 seconds while the browser tab is visible. **Refresh watchlist** requests an update immediately. Refreshing reads stored observations; it does not request new market data. The existing live-minute collector must be running to supply new bars. **Collect intraday** remains the manual collection control. Click a row again or reload the selected ticker's observations to update its detailed chart. Reading the verified history can take several seconds, especially after restarting the app; the saved snapshot stays visible while it loads.
 
 Watchlist columns:
 

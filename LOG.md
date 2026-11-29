@@ -13,6 +13,7 @@ dashboard of interesting trades given recent statistics. Approved direct work in
 - Companion backtester adds equal-account-volatility diagnostics without changing registered Lead verdicts;
   Review displays the comparison and its retrospective assumptions.
 - Usage: docs/USING_INTRADAY_AND_REVIEW.md. No broker integration, invented risk limits or new signal optimization.
+- Validation and current data limitations: [conversation notes](docs/CONVERSATION_NOTES_2026-11-29.md).
 
 ## Open
 - Archives awaiting the user's word before any deletion: archive/kalshi-2026-11-19, archive/gex-2026-11-19,
