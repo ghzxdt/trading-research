@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import re
 import threading
 from pathlib import Path
 
@@ -30,6 +32,97 @@ MAX_HORIZON = 60
 MAX_TEXT = {"invalidation": 600, "reason": 1500}
 OPEN = pd.Timedelta(hours=9, minutes=30)
 _LOCK = threading.Lock()
+CONTRACT_VERSION = 1
+ROUND_TRIP_COST_BPS = 2.0
+MODEL_FILL = ("Daily open/close model prices, not verified fills. A close-dependent exit requires a separately "
+              "validated order policy; no executable return is claimed.")
+
+
+def _sessions(start, end) -> pd.DatetimeIndex:
+    from validation import equity_sessions
+    return equity_sessions(start, end)
+
+
+def _next_entry(now: pd.Timestamp) -> pd.Timestamp:
+    local = now.tz_convert(NY)
+    day = local.normalize().tz_localize(None)
+    start = day if local - local.normalize() < OPEN else day + pd.Timedelta(days=1)
+    following = _sessions(start, start + pd.Timedelta(days=14))[0]
+    return following.tz_localize(NY) + OPEN
+
+
+def registered_policy(state: dict, symbol: str, rules: list[dict] | None = None) -> dict | None:
+    """Canonical, immutable model contract for a single ETF plan; never a claim about actual execution.
+
+    Mixed exit rules cannot describe one position. They require an explicit discretionary decision instead.
+    The saved page is checked again by append(), including its deadline, before a contract is recorded.
+    """
+    from . import eligibility, opportunity
+    from .paper_book import MAX_SESSIONS
+    latest = state.get("latest_close")
+    source = state.get("evidence_source") or {}
+    evidence = source.get("sha256") or ""
+    if (not latest or symbol not in eligibility.SYMBOLS or source.get("status") != "ok"
+            or not re.fullmatch(r"[0-9a-f]{64}", evidence)
+            or (state.get("evidence_check") or {}).get("usable") is not True
+            or (state.get("stance") or {}).get("direction") != "long"):
+        return None
+    if (source.get("costs_round_trip_bps") or {}).get("etf") != ROUND_TRIP_COST_BPS:
+        return None  # this scoring version must not silently borrow a different cost model
+    available = {(s.get("signal"), e.get("exit")) for s in state.get("signals") or []
+                 if s.get("symbol") == symbol and s.get("fired")
+                 for e in eligibility.open_leads(s)}
+    selected = {(r.get("signal"), r.get("exit")) for r in rules} if rules is not None else available
+    exits = {e for _, e in selected}
+    if not selected or not selected.issubset(available) or len(exits) != 1:
+        return None
+    exit_name = next(iter(exits))
+    if exit_name not in MAX_SESSIONS:
+        return None
+    try:
+        day = pd.Timestamp(latest)
+        if day.tzinfo or day != day.normalize() or len(_sessions(day, day)) != 1:
+            return None
+        entry = _sessions(day + pd.Timedelta(days=1), day + pd.Timedelta(days=14))[0].tz_localize(NY) + OPEN
+    except (TypeError, ValueError, IndexError):
+        return None
+    body = {"version": CONTRACT_VERSION, "kind": "registered_rule", "instrument": symbol,
+            "signal_day": f"{day:%Y-%m-%d}", "entry_policy": "next_open",
+            "expected_entry_et": entry.isoformat(), "exit": exit_name, "max_sessions": MAX_SESSIONS[exit_name],
+            "round_trip_cost_bps": ROUND_TRIP_COST_BPS, "evidence_sha256": evidence,
+            "rules": sorted(r for r, _ in selected),
+            "opportunity_ids": sorted(opportunity.oid(latest, symbol, r, "next_open", evidence) for r, _ in selected),
+            "fill_assumption": MODEL_FILL}
+    return {**body, "plan_id": _digest(body)}
+
+
+def _saved_plan(root: Path, call: dict, now: pd.Timestamp) -> dict:
+    """Reject stale, altered or forged page contracts before any append-only record is written."""
+    proposed = call.get("execution_policy")
+    if not isinstance(proposed, dict):
+        raise ValueError("A registered-rule call requires the current page's execution policy. Refresh Review.")
+    try:
+        state = json.loads((Path(root) / "output" / "thesis_state.json").read_text(encoding="utf-8"))
+        selected = [{"signal": r, "exit": proposed.get("exit")} for r in proposed.get("rules") or []]
+        canonical = registered_policy(state, call["instrument"], selected)
+    except (OSError, ValueError, TypeError, AttributeError):
+        canonical = None
+    if canonical is None or proposed != canonical:
+        raise ValueError("The plan or its evidence changed or is unavailable. Refresh Review before recording it.")
+    from .signals import load_export
+    _, current_source = load_export(as_of=now)
+    if current_source.get("sha256") != canonical["evidence_sha256"] or current_source.get("status") != "ok":
+        raise ValueError("The evidence export has changed. Rebuild Review before recording this plan.")
+    deadline = pd.Timestamp(canonical["expected_entry_et"])
+    if now >= deadline:
+        raise ValueError("This plan's next-open entry has passed. Record a discretionary view; do not backfill a plan.")
+    if _next_entry(now) != deadline:
+        raise ValueError("The plan's entry is not the next available session. Refresh Review.")
+    if (call["direction"] != "long" or call["horizon_sessions"] != canonical["max_sessions"]
+            or call.get("exit_level") is not None
+            or (call.get("context") or {}).get("latest_close") != canonical["signal_day"]):
+        raise ValueError("A changed direction, horizon, level or entry is a discretionary view, not the registered plan.")
+    return canonical
 
 
 def _digest(body: dict) -> str:
@@ -81,7 +174,10 @@ def validate(payload: dict) -> dict:
         if len(value) > limit:
             raise ValueError(f"{key.capitalize()} is limited to {limit} characters.")
         texts[key] = value
-    if direction != "flat" and not texts["invalidation"]:
+    contract = payload.get("scoring_contract", "discretionary")
+    if contract not in ("registered_rule", "discretionary"):
+        raise ValueError("Choose a registered rule or a discretionary call.")
+    if direction != "flat" and not texts["invalidation"] and contract != "registered_rule":
         raise ValueError("Say what would invalidate a long or short call.")
     context = payload.get("context") if isinstance(payload.get("context"), dict) else {}
     keep = {k: context[k] for k in ("suggestion", "page_as_of", "latest_close") if k in context}
@@ -91,7 +187,8 @@ def validate(payload: dict) -> dict:
     if len(basis) != len({str(x).lower() for x in raw}):
         raise ValueError("Basis must be chosen from " + ", ".join(BASIS) + ".")
     return {"instrument": instrument, "direction": direction, "horizon_sessions": horizon, **texts, "context": keep,
-            "basis": basis, "exit_level": exit_level(payload, instrument, direction)}
+            "basis": basis, "exit_level": exit_level(payload, instrument, direction),
+            "scoring_contract": contract, "execution_policy": payload.get("execution_policy") if contract == "registered_rule" else None}
 
 
 def exit_level(payload: dict, instrument: str, direction: str) -> dict | None:
@@ -122,16 +219,29 @@ def append(root: Path, payload: dict, now: pd.Timestamp | None = None) -> dict:
     call = validate(payload)
     now = (now or pd.Timestamp.now(tz="UTC")).tz_convert("UTC")
     path = Path(root) / LOG
+    policy = _saved_plan(root, call, now) if call["scoring_contract"] == "registered_rule" else None
     from . import opportunity, stance_log
     try:  # review B6: which of the page's opportunities this call takes, vetoes or overrides
         link = opportunity.link_call(read(root, stance_log.LOG), call)
     except ValueError:  # a broken stance log never blocks a call
         link = {"opportunity_ids": [], "relation": "unlinked"}
+    if policy:
+        link = {"opportunity_ids": policy["opportunity_ids"], "relation": "take"}
+    elif link["relation"] == "take":
+        link["relation"] = "override"
+    latest = (call.get("context") or {}).get("latest_close")
+    if not policy and latest:
+        from refresh_guard import entry_time
+        if now >= entry_time(pd.Timestamp(latest)):
+            link = {"opportunity_ids": [], "relation": "own view"}
     with _LOCK:
         rows = read(root)
+        if policy and any(all(r["execution_policy"].get(k) == policy[k] for k in ("instrument", "signal_day", "entry_policy"))
+                          for r in rows if isinstance(r.get("execution_policy"), dict)):
+            raise ValueError("This plan has already been recorded. Add a journal note instead of a duplicate trade.")
         # schema 2 (2026-11-18): every new call carries "exit_level" (null when none was given) and its
         # opportunity link; schema 1 calls stay as written.
-        body = {"schema": 2, "id": len(rows) + 1, "recorded_utc": now.isoformat(timespec="seconds"),
+        body = {"schema": 3, "id": len(rows) + 1, "recorded_utc": now.isoformat(timespec="seconds"),
                 "recorded_et": now.tz_convert(NY).isoformat(timespec="seconds"), **call, **link,
                 "previous_hash": rows[-1]["hash"] if rows else ""}
         row = {**body, "hash": _digest(body)}
@@ -178,6 +288,11 @@ def score(call: dict, frame: pd.DataFrame | None, frames: dict | None = None) ->
            "basis": call.get("basis") or [], "exit_level": level, "relation": call.get("relation"),
            "opportunity_ids": call.get("opportunity_ids") or [],
            "suggestion": (call.get("context") or {}).get("suggestion")}
+    if call.get("schema", 1) >= 3 and call.get("scoring_contract") == "registered_rule":
+        return _score_registered(call, frame, out)
+    out.update(return_basis="gross_discretionary" if call.get("schema", 1) >= 3 else "gross_legacy",
+               scoring_label="Discretionary: level or horizon, before costs" if call.get("schema", 1) >= 3
+               else "Legacy: level or horizon, before costs")
     if frame is None or frame.empty:
         return {**out, "status": "no_data"}
     recorded = pd.Timestamp(call["recorded_et"]).tz_convert(NY)
@@ -213,11 +328,49 @@ def score(call: dict, frame: pd.DataFrame | None, frames: dict | None = None) ->
     return result
 
 
+def _score_registered(call, frame, out):
+    from .paper_book import simulate
+    policy = call["execution_policy"]
+    out.update(return_basis="net_registered_model", scoring_label="Registered rule model, after 2 bp costs",
+               execution_policy=policy, detail=policy["fill_assumption"])
+    if frame is None or frame.empty:
+        return {**out, "status": "no_data"}
+    expected = pd.Timestamp(policy["expected_entry_et"]).tz_localize(None).normalize()
+    if expected not in frame.index:
+        return {**out, "status": "pending" if frame.index[-1] < expected else "no_data",
+                "detail": "Waiting for the exact entry session; a later open cannot substitute."}
+    day = pd.Timestamp(policy["signal_day"])
+    trade = simulate(frame, policy["signal_day"], policy["exit"], "next_open")
+    through = trade.get("exit_date") or trade.get("through") or frame.index[-1]
+    window = _sessions(day - pd.Timedelta(days=14), through)
+    # Require four closes before the entry and every session through the observed horizon.
+    prior = window[window <= day][-4:]
+    needed = prior.append(window[window > day][:policy["max_sessions"]])
+    if len(prior) < 4 or not needed.isin(frame.index).all():
+        return {**out, "status": "no_data", "detail": "Daily history has missing sessions; rule scoring is unavailable."}
+    gross = trade.get("gross")
+    cost = policy["round_trip_cost_bps"] / 1e4
+    net = (1 + gross) * (1 - cost) - 1 if gross is not None else None
+    status = "scored" if trade["status"] == "closed" else trade["status"]
+    return {**out, "status": status, "entry_date": trade.get("entry_date"), "entry_open": trade.get("entry_price"),
+            "through_date": trade.get("exit_date") or trade.get("through"), "instrument_return": gross,
+            "call_return": net, "always_long_return": net, "versus_always_long": 0.0 if net is not None else None,
+            "fixed_horizon_return": None, "ended_by": trade.get("exit_reason"),
+            "exit_due": None if status == "scored" else f"{trade.get('sessions_left', '?')} sessions or the registered exit"}
+
+
 def scoreboard(scored: list[dict]) -> dict:
+    bases = {s.get("return_basis", "gross_legacy") for s in scored}
+    if len(bases) > 1:
+        return {"calls": len(scored), "scored": sum(s.get("status") == "scored" for s in scored),
+                "open": sum(s.get("status") == "open" for s in scored),
+                "pending": sum(s.get("status") == "pending" for s in scored),
+                "groups": {b: scoreboard([s for s in scored if s.get("return_basis", "gross_legacy") == b]) for b in sorted(bases)},
+                "note": "Different execution and cost conventions are shown separately; their returns are not pooled."}
     final = [s for s in scored if s.get("status") == "scored"]
     directional = [s for s in final if s["direction"] != "flat"]
     mean = lambda xs: sum(xs) / len(xs) if xs else None  # noqa: E731
-    return {"calls": len(scored), "scored": len(final), "open": sum(s.get("status") == "open" for s in scored),
+    result = {"calls": len(scored), "scored": len(final), "open": sum(s.get("status") == "open" for s in scored),
             "pending": sum(s.get("status") == "pending" for s in scored),
             "directional_scored": len(directional),
             "hit_rate": mean([1.0 if s["call_return"] > 0 else 0.0 for s in directional]),
@@ -235,6 +388,9 @@ def scoreboard(scored: list[dict]) -> dict:
                     "beside it, so calls stay comparable with the stance log. Returns are per call, unlevered, "
                     "before costs. A handful of calls says little; the sample size is shown so it can't look more "
                     "certain than it is."}
+    if bases == {"net_registered_model"}:
+        result["note"] = "Registered model plans scored to their frozen dynamic exit after 2 bp costs. " + MODEL_FILL
+    return result
 
 
 def summary(root: Path, etfs: dict) -> dict:
@@ -244,10 +400,10 @@ def summary(root: Path, etfs: dict) -> dict:
     scored = [score(c, etfs.get(c["instrument"]), etfs) for c in read(root)]
     final = [s for s in scored if s.get("status") == "scored"]
     by_basis = []
-    for tag in BASIS:
-        mine = [s for s in final if tag in (s.get("basis") or [])]
+    for tag, basis in [(t, b) for t in BASIS for b in sorted({s.get("return_basis", "gross_legacy") for s in final})]:
+        mine = [s for s in final if tag in (s.get("basis") or []) and s.get("return_basis", "gross_legacy") == basis]
         if mine:
-            by_basis.append({"basis": tag, "scored": len(mine),
+            by_basis.append({"basis": tag, "return_basis": basis, "scored": len(mine),
                              "mean_call_return": sum(s["call_return"] for s in mine) / len(mine),
                              "mean_versus_always_long": sum(s["versus_always_long"] for s in mine) / len(mine)})
     return {"status": "ok", "calls": list(reversed(scored)), "scoreboard": scoreboard(scored),

@@ -24,6 +24,7 @@ to a held position or stand alone.
 from __future__ import annotations
 
 import json
+import hashlib
 from pathlib import Path
 
 import pandas as pd
@@ -321,7 +322,12 @@ def load_trades(export_dir: Path) -> tuple[pd.DataFrame | None, str | None]:
     if not name:
         return None, why or "trade_simulation.json names no trade list"
     path = Path(export_dir).parent / name
+    if Path(export_dir).resolve() not in path.resolve().parents:
+        return None, "trade list path is outside the export folder"
     try:
+        expected = sim.get("trade_list_sha256")
+        if expected and hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            return None, "trade list SHA-256 does not match the simulation"
         frame = pd.read_csv(path)
     except FileNotFoundError:
         return None, f"{name} not found"
@@ -406,6 +412,7 @@ def plans(state: dict, root: Path, sigs: list[dict], trades: pd.DataFrame | None
     if stance.get("direction") != "long" or not latest:
         return []
     limit = loss_limit(root)
+    availability = entry_availability(state)
     entry_day = (sessions_after(latest, 1) or [None])[0]
     grouped: dict[str, list[dict]] = {}
     for basis in stance.get("basis") or []:
@@ -438,6 +445,7 @@ def plans(state: dict, root: Path, sigs: list[dict], trades: pd.DataFrame | None
             else:
                 exit_lines.append((f"{names}: " if len(exits) > 1 else "") + f"the close on {_day(stop)} (5 sessions).")
         out.append({"symbol": symbol, "rules": rules, "one_bet": len(rules) > 1, "entry_day": entry_day,
+                    **availability,
                     "entry": f"the open on {_day(entry_day)}" if entry_day else "the next open",
                     "exit_close": exit_close, "exits": exits, "exit_lines": exit_lines,
                     "time_stop": window["to"] if window else None, "window": window,
@@ -446,6 +454,30 @@ def plans(state: dict, root: Path, sigs: list[dict], trades: pd.DataFrame | None
                     "loss_at_limit": "set a loss limit" if not limit["fraction"] else f"{limit['fraction']:.2%} of the account",
                     "limit_reason": limit["reason"]})
     return out
+
+
+def entry_availability(state: dict) -> dict:
+    """A plan expires at its original next open, even if a stale page still says long."""
+    from refresh_guard import entry_time
+    try:
+        latest = pd.Timestamp(state.get("latest_close"))
+        if pd.isna(latest):
+            raise ValueError("missing signal close")
+        deadline = entry_time(latest)
+        observed = state.get("review_as_of") or state.get("as_of")
+        if not observed:
+            raise ValueError("missing observation time")
+        now = pd.Timestamp(observed)
+        if now.tzinfo is None:
+            raise ValueError("observation time has no timezone")
+        passed = now >= deadline or (state.get("stance") or {}).get("status") == "registered_setup_entry_passed"
+        return {"actionable": not passed, "entry_status": "expired" if passed else "available",
+                "entry_deadline": deadline.isoformat(),
+                "entry_note": ("Entry expired. The tested next open has passed; a later entry is a different trade."
+                               if passed else "Record the paper decision before the next open. Lead means provisional research evidence.")}
+    except (ValueError, TypeError, OverflowError):
+        return {"actionable": False, "entry_status": "unavailable", "entry_deadline": None,
+                "entry_note": "Entry timing is unavailable. Rebuild the page before recording a plan."}
 
 
 def plan_callout(plan: dict, state: dict) -> dict:
@@ -462,7 +494,10 @@ def plan_callout(plan: dict, state: dict) -> dict:
     text += f" Entry: {plan['entry']}. Exit: " + " ".join(plan["exit_lines"])
     text += " " + ". ".join(spread_text(r["short"], r["mode"], r["spread"]) for r in plan["rules"]) + "."
     text += f" Size: {plan['size']['text']}."
-    return _callout("act", text, "Daily thesis stance, backtester evidence cards")
+    text = plan["entry_note"] + " " + text
+    out = _callout("act" if plan["actionable"] else "watch", text, "Daily thesis stance, backtester evidence cards")
+    out["entry_deadline"] = plan["entry_deadline"]
+    return out
 
 
 def rule_trades(state: dict, trades: pd.DataFrame | None) -> list[dict]:
@@ -678,8 +713,9 @@ def thesis(state: dict, plan: list[dict], rules: list[dict], filters: dict | Non
     window = max((p["window"] for p in plan if p.get("window")), key=lambda w: w["to"], default=None) \
         or holding_window(latest, max(TIME_STOP.values()))
     prefill = None
-    if plan:
-        p = plan[0]
+    available = [p for p in plan if p.get("actionable")]
+    if available:
+        p = available[0]
         context = []
         ctx = context_state(state, latest)
         for item in CONTEXT:
@@ -687,7 +723,7 @@ def thesis(state: dict, plan: list[dict], rules: list[dict], filters: dict | Non
             if state_now.get("active"):
                 context.append(f"{item['label']} ({state_now.get('detail')}): {phrase(tags_for(item['test'], rules, filters))}")
         rule_names = " + ".join(r["short"] for r in p["rules"])
-        reason = (f"Take the {p['symbol']} setup: {rule_names} fired at the {latest} close (tested edge"
+        reason = (f"Paper plan for {p['symbol']}: {rule_names} fired at the {latest} close (provisional candidate"
                   + ("s" if len(p["rules"]) > 1 else "") + f", one bet). Entry: {p['entry']}. Exit: "
                   + " ".join(p["exit_lines"]) + (" Context: " + "; ".join(context) + "." if context else ""))
         prefill = {"instrument": p["symbol"], "direction": "long", "horizon_sessions": p["window"]["sessions"] if p.get("window") else 10,
@@ -697,6 +733,11 @@ def thesis(state: dict, plan: list[dict], rules: list[dict], filters: dict | Non
                    "note": "The rules have no stop. Type your own \"wrong if\" close below which the thesis is wrong; "
                            "it is recorded before entry and never changed. The call links to the page's opportunity "
                            "ids itself and records whether it takes, vetoes or overrides the rule."}
+        from .calls import registered_policy, MODEL_FILL
+        prefill["execution_policy"] = registered_policy(state, p["symbol"], p["rules"])
+        prefill["entry_deadline"] = p["entry_deadline"]
+        prefill["note"] = ("Record the unchanged registered plan, or choose a discretionary view to change the instrument, "
+                           "horizon or exit. Those results are kept separate. " + MODEL_FILL)
     return {"regime": regime_lines(state, rules, filters), "window": window,
             "catalysts": catalysts(state, latest, window), "changes": what_would_change(state, plan, sigs),
             "analogs": [{"symbol": p["symbol"], "rule": r["short"], "mode": r["mode"], "exit": r["exit"], "rows": r["analogs"]}
@@ -724,14 +765,13 @@ def year_table(state: dict) -> dict:
                          "trades_per_year": card.get("trades_per_year"), "mean_net": dev.get("mean_net"),
                          "exposure": dev.get("exposure"), "cagr": (dev.get("strategy") or {}).get("cagr"),
                          "per_volatility": dev.get("per_volatility"), "index_per_volatility": dev.get("index_per_volatility")})
+            rows[-1]["account_comparison"] = dev.get("equal_account_volatility") or card.get("account_comparison")
     return {"rows": rows,
             "note": "From the backtester's development window (2010 to its end date), 2 bp round trip, cash earns 0. "
                     "Return per unit of volatility is the annualised mean over the annualised volatility of daily "
-                    "returns; at the same total volatility the higher one earns more. For every Lead, QQQ or SPY held "
-                    "is higher (the backtester's 2026-11-18 review: QQQ Bollinger at the next open +4.77% a year "
-                    "against +9.17% for QQQ held at the same volatility). So the case for a Lead is its expected result "
-                    "per trade, as an add-on to a held position, an overlay, or the 3x ETF during the trade; it does not "
-                    "replace holding."}
+                    "returns. The equal-account-volatility comparison includes cash days and fits the ETF fraction "
+                    "to this historical sample. It is a diagnostic, not a live allocation or a new verdict. "
+                    "Cash earns zero; financing and benchmark rebalancing costs are not modelled."}
 
 
 def edge_health(state: dict, filters: dict | None, open_rule: list[dict]) -> list[dict]:
@@ -763,6 +803,8 @@ def record(state: dict) -> dict:
     against = {}
     for c in calls:
         relation = c.get("relation") or "before links (2026-11-18)"
+        if c.get("return_basis"):
+            relation += " · " + c["return_basis"].replace("_", " ")
         bucket = against.setdefault(relation, {"calls": 0, "scored": 0, "returns": []})
         bucket["calls"] += 1
         if c.get("status") == "scored" and c.get("call_return") is not None:
@@ -953,9 +995,24 @@ def preclose_live(root: Path, now=None) -> dict:
 # ---- the page -------------------------------------------------------------------------------------------------------
 
 def build(state: dict, root: Path, export_dir: Path | None = None, now=None) -> dict:
+    state = dict(state)
+    if now is not None:
+        state["review_as_of"] = pd.Timestamp(now).isoformat()
     export_dir = Path(export_dir or signals.export_path().parent)
     filters, filters_why = load_filters(export_dir)
     trades, trades_why = load_trades(export_dir)
+    from .evidence_contract import filters_reason
+    source = state.get("evidence_source")
+    if filters and source is not None:
+        filters_why = filters_reason(filters, source, state.get("review_as_of") or state.get("as_of"))
+        if filters_why:
+            filters = None
+    if source and trades is not None:
+        try:
+            if hashlib.sha256((export_dir / "trade_simulation.json").read_bytes()).hexdigest() != source.get("sha256"):
+                trades, trades_why = None, "trade simulation changed since the thesis was built"
+        except OSError:
+            trades, trades_why = None, "trade simulation unavailable"
     t = today(state, root, trades, filters)
     sigs = [s for s in state.get("signals") or [] if s.get("symbol") in EVIDENCE]
     sections = {"today": t, "levels": levels(state), "thesis": thesis(state, t["plan"], t["rules_in_play"], filters, sigs),

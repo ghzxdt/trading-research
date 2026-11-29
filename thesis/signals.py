@@ -72,7 +72,7 @@ def validate_export(payload: dict) -> None:
         pd.Timestamp(entry["last_date"])
 
 
-def load_export(path: Path | None = None) -> tuple[dict | None, dict]:
+def load_export(path: Path | None = None, as_of=None) -> tuple[dict | None, dict]:
     path = Path(path or export_path())
     if not path.exists():
         return None, {"status": "unavailable", "path": str(path),
@@ -84,9 +84,16 @@ def load_export(path: Path | None = None) -> tuple[dict | None, dict]:
         if payload.get("kind") != "trade_simulation" or payload.get("schema") != 1:
             raise ValueError("unexpected export format")
         validate_export(payload)
+        from .evidence_contract import availability_reason
+        why = availability_reason(payload.get("generated_at"), as_of)
+        if why:
+            raise ValueError(why)
     except (ValueError, AttributeError, TypeError, KeyError) as exc:
         return None, {"status": "invalid", "path": str(path), "reason": f"Export unreadable: {exc}"}
+    from .evidence_contract import strategy_versions
     return payload, {"status": "ok", "path": str(path), "sha256": hashlib.sha256(raw).hexdigest(),
+                     "strategy_versions": strategy_versions(payload), "periods": payload.get("periods"),
+                     "costs_round_trip_bps": payload.get("costs_round_trip_bps"),
                      "generated_at": payload.get("generated_at"), "code": payload.get("code"),
                      "data_fingerprint": payload.get("data_fingerprint"), "report": payload.get("report"),
                      # Lead v2 exports (2026-11-14) say which verdict they use; older ones are v1. v3 (2026-11-18)

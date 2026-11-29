@@ -46,6 +46,8 @@ def build(root, out, state=None):
     if state is None:
         from terminal_state import build_state
         state = build_state(root, symbol="SPY", as_of=os.environ.get("APP_AS_OF"))
+        from today.watchlist import build as watchlist
+        state["attention_watchlist"] = json_safe(watchlist(root, state.get("as_of")))
     if not isinstance(state, Mapping):
         raise ValueError("Today state must be a JSON object")
     state = json_safe(state)

@@ -208,7 +208,7 @@ def build_state(root: Path, now: pd.Timestamp) -> dict:
     etfs = data.etfs(root, now)
     vix = data.cboe(root, "VIX", now)
     reg = regime.build(root, now, etfs)
-    payload, export_info = signals.load_export()
+    payload, export_info = signals.load_export(as_of=now)
     sig = signals.build(etfs, payload)["signals"]
     cards = evidence_cards.load(export_info)  # the backtester's evidence.json; "unavailable" never blocks the page
     price_levels = levels.build(etfs)  # averages, ATR(14) and swing points (Review page; ATR scales "near a trigger")

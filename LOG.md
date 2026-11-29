@@ -1,5 +1,19 @@
 # Trading research log
 
+## 2026-11-29: Intraday attention watchlist and decision integrity
+User: "make the changes you think will accomplish the goal"; clarified that the goal includes an intraday
+dashboard of interesting trades given recent statistics. Approved direct work in both existing applications.
+- Intraday now compares SPY/QQQ/IWM on one attention watchlist, with same-time move/volume history, live/stale
+  states, reasons, a 20-window sample gate and ticker drill-down. Read-only endpoint; refreshes every minute.
+- Review next-open plans expire at their original entry; backend and browser reject late or duplicate takes.
+- Calls schema 3 freezes registered model entry/exit/evidence/costs. Dynamic exits are actually scored. Changed
+  plans are discretionary overrides. Historical records retain their original scoring; unlike returns are not pooled.
+- Evidence cards reject inconsistent identities and replay-future exports; filters and trade lists are checked
+  before merging. Live receipt timestamps are taken after the network response.
+- Companion backtester adds equal-account-volatility diagnostics without changing registered Lead verdicts;
+  Review displays the comparison and its retrospective assumptions.
+- Usage: docs/USING_INTRADAY_AND_REVIEW.md. No broker integration, invented risk limits or new signal optimization.
+
 ## Open
 - Archives awaiting the user's word before any deletion: archive/kalshi-2026-11-19, archive/gex-2026-11-19,
   archive/jobs-study-2026-11-19, archive/options-2026-11-19.

@@ -51,6 +51,12 @@ def handle_get(root, route, query):
             from thesis import data, journal, ledger
             return 200, {'journal': journal.summary(root, data.etfs(root, pd.Timestamp.now(tz='America/New_York'))),
                          'ideas': ledger.summary(root)}
+        if route == '/api/v1/intraday/watchlist':
+            from today.watchlist import build as watchlist
+            cutoff = query.get('as_of', [None])
+            if len(cutoff) != 1 or (cutoff[0] and utc(cutoff[0]) > utc()):
+                raise ValueError('Choose one past replay cutoff')
+            return 200, watchlist(root, cutoff[0])
         if route == '/api/v1/universe':
             return 200, {'schema_version': 1, 'universe': active_symbols(root)}
         if route == '/api/v1/intraday/status':

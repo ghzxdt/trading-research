@@ -83,7 +83,7 @@ class OpportunityTests(unittest.TestCase):
         self.assertEqual(opportunity.link_call(rows, call("QQQ", "long", "2026-11-13"))["relation"], "override")
         saved = calls.append(self.root, {"instrument": "QQQ", "direction": "long", "horizon_sessions": 5, "invalidation": "x",
                                          "context": {"latest_close": "2026-11-12"}}, pd.Timestamp("2026-11-13 02:00", tz="UTC"))
-        self.assertEqual((saved["relation"], saved["opportunity_ids"]), ("take", [page_long_id]))
+        self.assertEqual((saved["relation"], saved["opportunity_ids"]), ("override", [page_long_id]))
         note = journal.append(self.root, {"text": "QQQ under the band", "instrument": "TQQQ"},
                               pd.Timestamp("2026-11-13 02:00", tz="UTC"), snapshot=lambda r: {"latest_close": "2026-11-12"})
         self.assertEqual(note["opportunity_ids"], [page_long_id])

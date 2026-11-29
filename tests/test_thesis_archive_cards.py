@@ -108,9 +108,15 @@ class EvidenceCardTests(unittest.TestCase):
     def test_cards_attach_to_fired_and_near_rules_and_damage_is_unavailable(self):
         good = {"kind": "evidence", "schema": 1, "cards": [card(), card(entry="etf_close"), card(signal="rsi2_below_10@v1")],
                 "generated_from": {"trade_simulation": {"generated_at": "2026-11-18T07:08:04+00:00"}}}
-        loaded = self.load(good, {"status": "ok", "generated_at": "2026-11-18T07:08:04+00:00"})
+        origin = good["generated_from"]["trade_simulation"]
+        origin.update(code="fixture", data_fingerprint="fixture")
+        info = {"status": "ok", **origin, "strategy_versions": [
+            {"symbol": c["symbol"], "signal": c["signal"].split("@")[0], "signal_version": "v1",
+             "exit": c["exit"].split("@")[0], "exit_version": "v1", "mode": c["entry"], "verdict": c["verdict"]}
+            for c in good["cards"]]}
+        loaded = self.load(good, info)
         self.assertEqual((loaded["status"], loaded["same_run"]), ("ok", True))
-        self.assertFalse(self.load(good, {"status": "ok", "generated_at": "2026-11-11T00:00:00+00:00"})["same_run"])
+        self.assertEqual(self.load(good, {**info, "generated_at": "2026-11-11T00:00:00+00:00"})["status"], "invalid")
         sigs = [{"symbol": "QQQ", "signal": "bollinger_lower_close", "fired": False, "close": 100.0, "trigger_close": 98.0},
                 {"symbol": "QQQ", "signal": "rsi14_below_30", "fired": False, "close": 100.0, "trigger_close": 90.0}]
         evidence_cards.attach(sigs, loaded)
@@ -196,7 +202,7 @@ class CallExitLevelTests(unittest.TestCase):
                 calls.validate({**self.GOOD, **bad})
         with tempfile.TemporaryDirectory() as tmp:
             row = calls.append(Path(tmp), {**self.GOOD, "exit_price": 95}, pd.Timestamp("2026-11-02 23:00", tz="UTC"))
-            self.assertEqual((row["schema"], row["exit_level"]["price"]), (2, 95.0))
+            self.assertEqual((row["schema"], row["exit_level"]["price"]), (3, 95.0))
 
     def test_the_call_ends_at_the_next_open_after_the_breaking_close(self):
         f = self.frame([100, 101, 99, 94, 96, 97, 98, 99])  # entry Nov 3 open 101.5; Nov 5 closes 94 < 95

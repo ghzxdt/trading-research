@@ -156,6 +156,7 @@ def run(root: Path = ROOT, *, now=lambda: pd.Timestamp.now(tz="UTC"), fetch=yaho
         previous = receipt
         try:
             frames = fetch(symbols)
+            receipt = now()  # availability begins after the response arrives, not before the request
             for symbol in symbols:
                 pending += records(symbol, frames.get(symbol, pd.DataFrame()), receipt, (opened, closed), first_seen)
             status["polls"] += 1

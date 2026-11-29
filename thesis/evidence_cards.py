@@ -60,6 +60,10 @@ def load(export_info: dict | None = None, file: Path | None = None) -> dict:
     try:
         payload = json.loads(raw)
         validate(payload)
+        from .evidence_contract import cards_reason
+        why = cards_reason(payload, export_info)
+        if why:
+            raise ValueError(why)
     except (ValueError, TypeError, AttributeError) as exc:
         return {"status": "invalid", "path": str(file), "cards": [], "reason": f"evidence.json unreadable: {exc}"}
     made = ((payload.get("generated_from") or {}).get("trade_simulation") or {}).get("generated_at")
@@ -81,6 +85,7 @@ def summarize(card: dict) -> dict:
             "verdict": card["verdict"], "trades": card["trades"],
             "trades_per_year": (card.get("occurrence") or {}).get("trades_per_year"),
             "development": card.get("development"), "win_rate": card.get("win_rate"), "mean_net": card.get("mean_net"),
+            "account_comparison": card.get("account_comparison"),
             "excess": card.get("excess"), "excess_ci90": card.get("excess_ci90"),
             "worst_inside": inside.get("mae_worst"), "inside_p10": inside.get("mae_p10"),
             "median_net": (card.get("net_distribution") or {}).get("median_net"),
