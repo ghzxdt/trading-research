@@ -54,6 +54,31 @@ def orb_state(rows, bounds, as_of):
             "coverage": coverage, "reason": "Completed 15-minute range" if ready else "Opening range incomplete"}
 
 
+def extended_range(rows, label):
+    """High/low of extended-hours bars, or None without bars.
+
+    Extended-hours feeds carry occasional bad prints (seen 2026-11-11: SPY "traded" 711.46 between 760.04 and
+    760.08, as the bar's open and low). A high or low more than BAD_PRINT away from both that bar's close and
+    the previous bar's close is a spike that reverted within the minute: it is replaced by the nearer of those
+    two closes, and counted, so one stray tick can't set a level.
+    """
+    if not rows:
+        return None
+    ordered = sorted(rows, key=lambda r: r["timestamp"])
+    highs, lows, suspect = [], [], 0
+    for i, r in enumerate(ordered):
+        closes = [r["close"]] + ([ordered[i - 1]["close"]] if i else [])
+        top, bottom = max(closes), min(closes)
+        bad_high, bad_low = r["high"] > top * (1 + BAD_PRINT), r["low"] < bottom * (1 - BAD_PRINT)
+        suspect += bad_high or bad_low
+        highs.append(top if bad_high else r["high"])
+        lows.append(bottom if bad_low else r["low"])
+    return {"high": max(highs), "low": min(lows), "bars": len(rows), "coverage_verified": False,
+            "suspect_prints_excluded": suspect,
+            "label": label + "; feed coverage may be incomplete"
+                     + (f"; {suspect} suspect print(s) excluded" if suspect else "")}
+
+
 def candidate(rows, orb, vwap):
     abstain = {"state": "abstain", "side": 0, "study_id": STUDY_ID}
     if not orb.get("complete") or len(rows) < 2:
@@ -135,24 +160,15 @@ def snapshot(records, as_of):
     if bounds.get("is_session"):
         prior_close = utc(session(previous_date)["close"]) if previous_date else utc(bounds["open"]) - pd.Timedelta(days=1)
         overnight = [r for r in rows if prior_close <= utc(r["timestamp"]) < utc(bounds["open"])]
-    # Extended-hours feeds carry occasional bad prints (seen 2026-11-11: SPY "traded" 711.46 between 760.04 and
-    # 760.08, as the bar's open and low). A high or low more than BAD_PRINT away from both that bar's close and
-    # the previous bar's close is a spike that reverted within the minute: it is replaced by the nearer of those
-    # two closes, and counted, so one stray tick can't set a level.
-    ordered = sorted(overnight, key=lambda r: r["timestamp"])
-    highs, lows, suspect = [], [], 0
-    for i, r in enumerate(ordered):
-        closes = [r["close"]] + ([ordered[i - 1]["close"]] if i else [])
-        top, bottom = max(closes), min(closes)
-        bad_high, bad_low = r["high"] > top * (1 + BAD_PRINT), r["low"] < bottom * (1 - BAD_PRINT)
-        suspect += bad_high or bad_low
-        highs.append(top if bad_high else r["high"])
-        lows.append(bottom if bad_low else r["low"])
+    # Pre-market only: this session's bars from 4:00 AM ET to the open (the overnight range above also spans the
+    # previous session's after-hours). Same bad-print rule and the same unverified-coverage label.
+    premarket = []
+    if bounds.get("is_session"):
+        pre_start = pd.Timestamp(bounds["date"] + " 04:00", tz=NY).tz_convert("UTC")
+        premarket = [r for r in current if pre_start <= utc(r["timestamp"]) < utc(bounds["open"])]
     levels = {"prior_session": prior,
-              "overnight_observed": {"high": max(highs), "low": min(lows),
-                                     "bars": len(overnight), "coverage_verified": False, "suspect_prints_excluded": suspect,
-                                     "label": "Observed extended-hours range; feed coverage may be incomplete"
-                                              + (f"; {suspect} suspect print(s) excluded" if suspect else "")} if overnight else None,
+              "overnight_observed": extended_range(overnight, "Observed extended-hours range"),
+              "premarket_observed": extended_range(premarket, "Observed pre-market range (4:00-9:30 AM ET)"),
               "orb_high": orb.get("high"), "orb_low": orb.get("low")}
     # Forward eligibility looks only at the bars the signal uses: this session's regular-hours bars. Until
     # 2026-11-18 "availability_bases" spanned the symbol's whole history (all archive downloads), which would have

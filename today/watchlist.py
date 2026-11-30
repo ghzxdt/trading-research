@@ -16,6 +16,36 @@ SYMBOLS = ("SPY", "QQQ", "IWM")
 MIN_COMPARISONS = 20
 
 
+def key_levels(snap, regular, prior, vwap, out, volumes):
+    """Reference levels and volume for one row, from the same snapshot the row's other fields use.
+
+    Levels are descriptive reference prices, not triggers. A level that isn't known yet (an opening range still
+    forming, an incomplete prior session, no extended-hours bars) is None with its state, never estimated.
+    """
+    levels = snap.get("levels") or {}
+    premarket = levels.get("premarket_observed") or {}
+    orb = snap.get("orb") or {}
+    median_volume = float(np.median(volumes)) if volumes else None
+    return {
+        "prior_session": prior.get("session"),
+        "prior_complete": bool(prior.get("complete")),
+        "prior_high": prior.get("high"), "prior_low": prior.get("low"), "prior_close": prior.get("close"),
+        "premarket_high": premarket.get("high"), "premarket_low": premarket.get("low"),
+        "premarket_bars": premarket.get("bars", 0), "premarket_coverage_verified": False,
+        "premarket_label": premarket.get("label") or "No pre-market bars observed for this session.",
+        "gap": out.get("gap"),
+        "vwap": vwap, "vs_vwap": out.get("vs_vwap"),
+        "opening_range_minutes": 15, "opening_range_complete": bool(orb.get("complete")),
+        "opening_range_high": orb.get("high"), "opening_range_low": orb.get("low"),
+        "session_volume": int(sum(r["volume"] for r in regular)),
+        "last_bar_volume": int(regular[-1]["volume"]),
+        "same_time_median_volume": median_volume,
+        "relative_volume": out.get("relative_volume"),
+        "note": "Reference levels, not entries. Free Yahoo bars are indicative; pre-market coverage is unverified; "
+                "VWAP uses bar typical price; relative volume needs 20 complete same-time sessions.",
+    }
+
+
 def describe(symbol, records, as_of):
     """Compare the displayed move/volume with complete prior sessions at the same clock time."""
     now = utc(as_of)
@@ -82,8 +112,10 @@ def describe(symbol, records, as_of):
     points = snap.get("vwap") or []
     vwap = points[-1].get("value") if points else None
     out["vs_vwap"] = last["close"] / vwap - 1 if vwap else None
-    prior = (snap.get("levels") or {}).get("prior_session") or {}
+    levels = snap.get("levels") or {}
+    prior = levels.get("prior_session") or {}
     out["gap"] = regular[0]["open"] / prior["close"] - 1 if prior.get("close") else None
+    out["levels"] = key_levels(snap, regular, prior, vwap, out, volumes if "relative_volume" in out else None)
     if prior.get("high") and last["close"] > prior["high"]:
         out["reasons"].append("Price is above the previous complete session's high.")
     if prior.get("low") and last["close"] < prior["low"]:

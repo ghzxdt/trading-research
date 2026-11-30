@@ -126,6 +126,31 @@ def bars():
     return rows, opened + pd.Timedelta(minutes=20, seconds=5)
 
 
+def level_bars():
+    """A complete prior session (Nov 2), then Nov 3 pre-market from 8:00 ET and the first 30 regular minutes."""
+    def bar(ts, o, h, l, c, v, **extra):
+        return {"symbol": "SPY", "timestamp": ts.isoformat(), "available_at": (ts + pd.Timedelta(seconds=65)).isoformat(),
+                "interval_seconds": 60, "open": o, "high": h, "low": l, "close": c, "volume": v,
+                "source": "synthetic", "availability_basis": "observed_live", **extra}
+    rows = []
+    prior_open = pd.Timestamp("2026-11-02 09:30", tz="America/New_York")
+    for minute in range(390):
+        high = 102 if minute == 100 else 101.5
+        low = 98 if minute == 200 else 99.5
+        rows.append(bar(prior_open + pd.Timedelta(minutes=minute), 100, high, low, 101 if minute == 389 else 100, 500))
+    pre_start = pd.Timestamp("2026-11-03 08:00", tz="America/New_York")
+    for minute in range(90):
+        high = 102.6 if minute == 10 else 102.2
+        low = 95.0 if minute == 40 else 101.4 if minute == 60 else 101.8
+        rows.append(bar(pre_start + pd.Timedelta(minutes=minute), 102, high, low, 102, 50, premarket=True))
+    opened = pd.Timestamp("2026-11-03 09:30", tz="America/New_York")
+    for minute in range(30):
+        high = 102.5 if minute == 5 else 102.25
+        low = 101.5 if minute == 7 else 101.75
+        rows.append(bar(opened + pd.Timedelta(minutes=minute), 102, high, low, 102, 1000))
+    return rows, opened + pd.Timedelta(minutes=30, seconds=70)
+
+
 class WatchlistTests(unittest.TestCase):
     def test_same_clock_statistics_and_freshness_control_attention(self):
         records, now = bars()
@@ -139,6 +164,35 @@ class WatchlistTests(unittest.TestCase):
         self.assertEqual(stale["status"], "stale")
         archive = describe("QQQ", [{**r, "availability_basis": "retrieved_archive"} for r in records], now)
         self.assertFalse(archive["interesting"])
+
+    def test_key_levels_and_volume_come_from_the_same_snapshot(self):
+        records, now = level_bars()
+        levels = describe("SPY", records, now)["levels"]
+        self.assertEqual(levels["prior_session"], "2026-11-02")
+        self.assertTrue(levels["prior_complete"])
+        self.assertEqual((levels["prior_high"], levels["prior_low"], levels["prior_close"]), (102, 98, 101))
+        # The 95.00 low is a one-minute bad print (more than 1% from both neighbouring closes) and is excluded.
+        self.assertEqual((levels["premarket_high"], levels["premarket_low"]), (102.6, 101.4))
+        self.assertEqual(levels["premarket_bars"], 90)
+        self.assertFalse(levels["premarket_coverage_verified"])
+        self.assertAlmostEqual(levels["gap"], 102 / 101 - 1)
+        self.assertTrue(levels["opening_range_complete"])
+        self.assertEqual((levels["opening_range_high"], levels["opening_range_low"]), (102.5, 101.5))
+        self.assertAlmostEqual(levels["vwap"], 102)  # equal volumes: the mean typical price
+        self.assertEqual(levels["session_volume"], 30 * 1000)
+        self.assertEqual(levels["last_bar_volume"], 1000)
+        self.assertIsNone(levels["relative_volume"])  # 1 of 20 same-time sessions: withheld, not estimated
+        self.assertIsNone(levels["same_time_median_volume"])
+
+    def test_levels_not_known_yet_stay_unknown(self):
+        records, now = level_bars()
+        early = pd.Timestamp("2026-11-03 09:40:05", tz="America/New_York")
+        levels = describe("SPY", [r for r in records if pd.Timestamp(r["available_at"]) <= early], early)["levels"]
+        self.assertFalse(levels["opening_range_complete"])
+        self.assertIsNone(levels["opening_range_high"])
+        no_premarket = describe("SPY", [r for r in records if not r.get("premarket")], now)["levels"]
+        self.assertIsNone(no_premarket["premarket_high"])
+        self.assertEqual(no_premarket["premarket_bars"], 0)
 
     def test_incomplete_sessions_and_future_receipts_are_not_samples(self):
         records, now = bars()

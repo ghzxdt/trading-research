@@ -1,5 +1,19 @@
 # Trading research log
 
+## 2026-11-29: Key levels and volume on the Intraday watchlist
+User: "please make sure this is included: Prior day high/low/close, pre-market high/low, gap %, VWAP, and opening
+range high/low. , also add volume please". Each watchlist row (`/api/v1/intraday/watchlist` and the Intraday page's
+new **Key levels** column) now carries `levels`: prior session high/low/close, observed pre-market high/low, gap,
+VWAP and distance from it, the 15-minute opening range, session and last-bar volume, the same-time median volume and
+relative volume. All come from the snapshot the row already used; anything not known yet stays None ("forming",
+incomplete prior session, no pre-market bars, relative volume below 20 sessions).
+- `intraday/features.py`: the bad-print-filtered extended-hours range is now `extended_range()`, used for the
+  existing `overnight_observed` (output unchanged, checked against the previous code) and a new
+  `premarket_observed` (this session's bars from 4:00 AM ET to the open). The ORB study and its parameters are
+  unchanged. Descriptive levels only; no new signal, threshold, score or attention reason.
+- Tests: two in `tests/test_decision_integrity.py` (WatchlistTests: levels from a full prior session with a bad
+  pre-market print; levels not yet known stay unknown).
+
 ## 2026-11-29: Intraday attention watchlist and decision integrity
 User: "make the changes you think will accomplish the goal"; clarified that the goal includes an intraday
 dashboard of interesting trades given recent statistics. Approved direct work in both existing applications.

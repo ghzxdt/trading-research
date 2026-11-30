@@ -21,6 +21,7 @@ Watchlist columns:
 | From open / gap | Change from this session's first regular open; opening gap from the previous complete session's close, when available. |
 | Vs VWAP | Distance from the observed session's volume-weighted average. |
 | Relative volume | Cumulative volume divided by the median of the previous 20 complete comparison windows at the same time of day. |
+| Key levels | Previous complete session high/low/close; observed pre-market high/low (4:00-9:30 AM ET, coverage unverified, one-minute bad prints excluded); gap; session VWAP; the 15-minute opening range once complete ("forming" before 9:45 AM ET); session volume, with relative volume when 20 same-time sessions exist. Reference prices only, not entries. The same values are in the watchlist API under `levels`. |
 | Same-time history | Number of usable comparison windows, out of the required 20. The move percentile describes absolute move size, not the probability of a future gain. |
 | Why inspect | The conditions present and any data limitations. |
 
