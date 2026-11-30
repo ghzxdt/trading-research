@@ -143,6 +143,13 @@ for the trim on 2026-11-22).
   imports.
 - `intraday/`, `options_research/`, `today/`, the versioned state API and the news first-seen archive are separate
   from the frozen daily experiment. Never relabel archive scenarios as forward evidence.
+- **Attention watchlist** (2026-11-29, `today/watchlist.py`, `/api/v1/intraday/watchlist`, the Intraday page's top
+  table; how to read it: `docs/USING_INTRADAY_AND_REVIEW.md`): one row per underlying (SPY, QQQ, IWM), each with
+  `levels` since 2026-11-29 (user: prior day high/low/close, pre-market high/low, gap, VWAP, opening range, volume):
+  prior session high/low/close, observed pre-market high/low (4:00 AM ET to the open, `features.extended_range` with
+  the bad-print rule), gap, VWAP and distance from it, the 15-minute opening range, session and last-bar volume,
+  same-time median and relative volume. Unknown values stay None. Descriptive only: no threshold, score or attention
+  reason comes from them. No wider universe, sector ETFs or scanning (user). The Muse bridge copies them (below).
 - Paper buttons record research observations and abstentions. Automatic forward trade-outcome resolution is not
   implemented. Offline builds and GET/replay requests do not collect data or create paper events.
 - For any future change to registered strategy behaviour, create a new study/experiment version.
@@ -206,7 +213,7 @@ for the trim on 2026-11-22).
 - Dashboard: http://localhost:8766/review.html (Review; `index.html` redirects there). Binds to 127.0.0.1 only. Task
   **Trading Research Dashboard** starts the server at sign-in (`start_dashboard.py`). After a code change to an API
   route, restart that server (it loads the code once).
-- Tests: `.venv\Scripts\python -B -m unittest discover -s tests` (339 tests, 2 skipped).
+- Tests: `.venv\Scripts\python -B -m unittest discover -s tests` (349 tests, 2 skipped).
 - Offline rebuild: `.venv\Scripts\python -B run_all.py --offline` (about 70 seconds).
 - Online refresh: the control panel's **Run / Refresh data**, the pages' **Refresh data + validate**, or
   `run_all.py` without `--offline`. Until Cboe posts the session's VIX close (its file updated at about 9:30 PM ET
@@ -226,13 +233,23 @@ for the trim on 2026-11-22).
 - Review checks: `.venv\Scripts\python -B research\holdout_checks.py` and `research\review_checks.py`.
 - New machine: install Python 3.12 and Git, `python -m venv .venv`, `.venv\Scripts\pip install -r
   requirements-frozen-2026-11-12.txt`, then `powershell -ExecutionPolicy Bypass -File .\setup_windows_tasks.ps1`
-  recreates the four data tasks, the dashboard task and the desktop shortcut (triggers start the next day).
+  recreates the four data tasks, the dashboard task and the desktop shortcut (triggers start the next day). On this
+  laptop it would also point the five tasks back at the app's own scripts, bypassing the Muse bridge's run log
+  (below); don't run it here unless that is wanted.
 
 ### Scheduled tasks
 All four data tasks also start two minutes after sign-in (user, 2026-11-13), so a night with the laptop off is
 caught up at sign-in; each script decides what to do from the time of day. After a reboot nothing runs until the
 user signs in (the tasks store no password). The collection scripts wait for a running build before writing (an
 offline rebuild refuses to publish if `data/` changes underneath it).
+
+**How they launch (since 2026-11-29, set up by the Muse bridge; see "Muse bridge" below):** each of the five tasks
+runs `C:\ChatGPT\Projects\muse-chief-of-staff\trading-bridge\task_runner.py --job <name>` with this app's Python
+(`dashboard`, `daily-refresh`, `intraday-collection`, `live-minute`, `market-snapshots`). The runner starts the same
+script named below in this folder, unchanged, records its start and exit code in the bridge's run log (Desktop file
+**Muse Trading Run Log.txt** and `trading-bridge\output\<job>.log`) and returns the script's exit code. The
+schedules below are unchanged; every task now retries a failure 3 times, 2 minutes apart. The original task
+definitions are in `trading-bridge\task-backups\`.
 - **Trading Research Evening Refresh** (Mon-Fri 8:15 PM Central, Tue-Sat 7:45 AM Central as the backstop before the
   open, and at sign-in; it started at 3:45 PM Central until 2026-11-17, when the user asked why it kept checking)
   runs `scheduled_refresh.py`: waits for the day's VIX close (at most 4 hours, exit 5, so the laptop can sleep),
@@ -271,16 +288,21 @@ offline rebuild refuses to publish if `data/` changes underneath it).
   may be delayed.
 
 ### Sleep, wake and backups
-- All four data tasks have "wake the computer to run" set, and the user enabled **Allow wake timers** on mains and
+- **Power settings since 2026-11-29 (changed by the Muse bridge setup; checked 2026-11-29):** the active scheme is
+  High performance; closing the lid on mains does nothing (the laptop stays awake); sleep after idle is Never on
+  mains and battery; closing the lid on battery still means Sleep. So plugged in, signed in (locking is fine) and
+  online, everything runs with the lid closed, including the 5-minute Muse watchdog. Keep it out of a bag and
+  somewhere with airflow: it no longer sleeps with the lid shut. On battery with the lid closed it sleeps and only
+  the wake timers below run.
+- All task definitions have "wake the computer to run" set, and the user enabled **Allow wake timers** on mains and
   battery (2026-11-13). A wake only works from sleep: on Fri 2026-11-13 the laptop was shut down from 1:17 AM to
-  9:25 PM Central, so every daytime run was missed. For an unattended day the laptop must be left asleep or on, not
-  shut down (shutdowns also cost the daytime runs of Nov 16, 19 and 20).
-- Lid closed is fine (checked 2026-11-15, **tested 2026-11-17** with temporary copies of this app's evening task and
-  the backtester's weekly task): this ThinkPad uses classic S3 sleep, closing the lid means Sleep on mains and
-  battery, and Windows wakes it about 30 seconds before a task's time with the network already up. Each scheduled
-  script (`unattended.py`, since 2026-11-15) waits up to 3 minutes for the network and asks Windows to stay awake
-  until it finishes (otherwise a timer-woken laptop goes back to sleep after about 2 minutes). Keep it out of a bag
-  while a wake is due, and prefer mains: the evening refresh can hold it awake up to 4 hours waiting for the VIX close.
+  9:25 PM Central, so every daytime run was missed. For an unattended day the laptop must be left on (or asleep, on
+  battery), not shut down or signed out (shutdowns also cost the daytime runs of Nov 16, 19 and 20).
+- Wake from sleep (checked 2026-11-15, **tested 2026-11-17**, when lid close still meant Sleep on mains too): this
+  ThinkPad uses classic S3 sleep, and Windows wakes it about 30 seconds before a task's time with the network already
+  up. Each scheduled script (`unattended.py`, since 2026-11-15) waits up to 3 minutes for the network and asks Windows
+  to stay awake until it finishes (otherwise a timer-woken laptop goes back to sleep after about 2 minutes). The
+  evening refresh can hold it awake up to 4 hours waiting for the VIX close.
 - No cloud sync (user, 2026-11-13): the user backs up `C:\Claude` by hand; `backup_targets.json` lists no folders.
   This project's Claude chats are copied to `conversations/` (git-ignored) by the hub task **Claude Conversations
   Copy** (`C:\Claude\sync_conversations.ps1`).
@@ -291,6 +313,34 @@ offline rebuild refuses to publish if `data/` changes underneath it).
 **trading-backtester** (`C:\Claude\trading-backtester`, private repo https://github.com/ghzxdt/trading-backtester)
 reads this app's data read-only and tests indicator rules; its exports feed the Daily thesis and the Review page.
 Never make this app depend on it. Requests from its chat arrive relayed with the user's approval quoted.
+
+## Muse bridge (set up 2026-11-29 outside this repo)
+The user's Muse agent (a chief-of-staff assistant) gets trading reports from
+`C:\ChatGPT\Projects\muse-chief-of-staff\trading-bridge\` (built in a ChatGPT project; not a git repo, not under
+`C:\Claude`). It uses this app's `.venv`, reads this app's outputs read-only (`output/thesis_state.json`, the minute
+bars, `today.watchlist`, `terminal_state.build_state`) and the backtester's exports, and publishes JSON packets
+(schema `muse.trading.v1`) through GitHub's Contents API to the private repo https://github.com/ghzxdt/muse:
+`trading/premarket.json` outside the regular session, `trading/intraday.json` during it, and the heartbeat
+`trading/health.json` (`muse.operations.v1`), every 5 minutes. No orders anywhere.
+- **Tasks:** Muse Trading Watchdog (every 5 minutes and at sign-in; builds and publishes the packets, restarts an
+  inactive live collector during regular hours), Muse Trading Maintenance (weekdays 7:40 AM and 10:30 PM Central and
+  at sign-in), Muse Trading Premarket Export (weekdays 8:05 AM Central); the backtester's Saturday task runs
+  `automation.py --maintenance --force-backtest`. All run `automation.py` there.
+- **Producer 1.2.0** (2026-11-29, this chat, user approved): `reference_levels` carries the watchlist `levels` for
+  SPY/QQQ/IWM with the inputs to recompute them and the bridge's own second calculation (`checks`: verified,
+  not_available, flagged; a flagged check is a warning, never a blocker). Outside the regular session it is cached in
+  `trading-bridge\output\reference-levels-cache.json` and recomputed only when the bar journals or the New York date
+  change (reading the bar journal costs about 25 seconds and 600 MB). The intraday packet leaves out the chart's
+  candle and VWAP series (it was 1.89 MB against a 900 KiB limit; now about 620 KB), and a packet that can't be
+  written or published shows as `snapshot_delivery: failed` in the heartbeat instead of stopping it.
+- **If this app changes** `thesis_state.json`, the watchlist row fields, `intraday.features.snapshot` or
+  `terminal_state.build_state`, run the bridge's tests too: `.venv\Scripts\python -B -m unittest test_bridge
+  test_automation` from the `trading-bridge` folder (23 tests). Never make this app depend on the bridge.
+- **Backups of the bridge:** a copy is in the muse repo under `trading/bridge/` (code, docs, `code-backups/`,
+  `task-backups/`; not `output/`). It is a copy, not what runs: after changing a bridge file, copy it there and commit
+  (use `git pull --rebase` before pushing: the watchdog commits to that repo every 5 minutes; never force-push).
+  Earlier versions are in `trading-bridge\code-backups\`. Muse's instructions are `trading-bridge\MUSE-HANDOFF.txt`
+  (the user pastes it into Muse).
 
 ## History
 - 2026-11-05/06: original 4-tab app built in a Claude session (scratch workspace; original copy preserved in
@@ -303,6 +353,8 @@ Never make this app depend on it. Requests from its chat arrive relayed with the
 - 2026-11-08 to 18: Daily thesis, Intraday and Macro tabs; the backtester hand-offs (details in `LOG.md`).
 - 2026-11-19: the trim list (GEX/DIX, Jobs study, Kalshi and perps, options data removed; universe trimmed to 7) and
   the Review front page. 2026-11-21: Review page v2.
+- 2026-11-29: the Intraday attention watchlist and its key levels; the Muse bridge (outside this repo) took over
+  launching the scheduled tasks and changed the lid and sleep settings.
 
 ## Key facts from the review (details in docs/QUANT_REVIEW_2026-11-07.md)
 - Only normal-drop long 5 survives the untouched SPY 1993-2009 holdout; the three rally shorts don't.

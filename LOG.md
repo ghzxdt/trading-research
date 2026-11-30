@@ -1,5 +1,20 @@
 # Trading research log
 
+## 2026-11-29 (night): Muse bridge found, levels added to Muse's packet, CLAUDE.md updated
+- Muse's packet is built outside this repo by `C:\ChatGPT\Projects\muse-chief-of-staff	rading-bridge\` (a ChatGPT
+  project) and published every 5 minutes to the private repo ghzxdt/muse (`trading/*.json`). The same setup now
+  launches this app's five scheduled tasks through its `task_runner.py` and changed the power settings (lid close on
+  mains does nothing; idle sleep never). With the user's OK ("Yes, go ahead"), producer 1.1.0 added `reference_levels`
+  (the watchlist levels with recompute inputs and a second calculation; cached outside the session), and 1.2.0
+  ("Yes, fix it") dropped the intraday chart's candle and VWAP series: the intraday packet was 1.89 MB against its
+  900 KiB limit, which would have stopped the heartbeat from Monday's open (now about 620 KB; an oversized packet
+  is reported in `health.json` instead). Live runs at 20:21 and 20:26 Central published; the intraday path first runs
+  live Monday 2026-11-30 at the open.
+- Bridge code backed up to ghzxdt/muse `trading/bridge/` (user: "put it under muse repo"), commits ec735bf and
+  5c97ff1; `MUSE-HANDOFF.txt` (what the user pastes into Muse) documents the levels.
+- CLAUDE.md (user: "Yes, update it"): how the tasks launch, the power settings, a Muse bridge section, the watchlist
+  levels, 349 tests, a caution against re-running `setup_windows_tasks.ps1` on this laptop.
+
 ## 2026-11-29: Key levels and volume on the Intraday watchlist
 User: "please make sure this is included: Prior day high/low/close, pre-market high/low, gap %, VWAP, and opening
 range high/low. , also add volume please". Each watchlist row (`/api/v1/intraday/watchlist` and the Intraday page's
