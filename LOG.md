@@ -1,7 +1,7 @@
 # Trading research log
 
 ## 2026-11-29 (night): Muse bridge found, levels added to Muse's packet, CLAUDE.md updated
-- Muse's packet is built outside this repo by `C:\ChatGPT\Projects\muse-chief-of-staff	rading-bridge\` (a ChatGPT
+- Muse's packet is built outside this repo by `C:\ChatGPT\Projects\muse-chief-of-staff\trading-bridge\` (a ChatGPT
   project) and published every 5 minutes to the private repo ghzxdt/muse (`trading/*.json`). The same setup now
   launches this app's five scheduled tasks through its `task_runner.py` and changed the power settings (lid close on
   mains does nothing; idle sleep never). With the user's OK ("Yes, go ahead"), producer 1.1.0 added `reference_levels`
